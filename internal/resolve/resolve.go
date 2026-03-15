@@ -1,9 +1,11 @@
-package main
+package resolve
 
 import (
 	"errors"
 	"fmt"
 	"path/filepath"
+
+	"github.com/cancue/myrestic/internal/config"
 )
 
 // ErrNoRepoConfigured indicates no repository has been set.
@@ -26,11 +28,11 @@ func (e *MismatchError) Error() string {
 	)
 }
 
-// ResolveRepo resolves the -r flag value to an absolute repository path.
+// Repo resolves the -r flag value to an absolute repository path.
 //   - rFlag == "": use the active repo from config.
 //   - rFlag matches a name in config: return the corresponding path.
 //   - Otherwise: return rFlag as-is (passthrough).
-func ResolveRepo(rFlag string, cfg *Config) (string, error) {
+func Repo(rFlag string, cfg *config.Config) (string, error) {
 	if rFlag == "" {
 		if cfg.ActiveRepo == "" {
 			return "", ErrNoRepoConfigured
@@ -50,17 +52,16 @@ func ResolveRepo(rFlag string, cfg *Config) (string, error) {
 }
 
 // CheckMismatch returns an error if the resolved repo path differs from the saved active repo path.
-// Returns nil if there is no active repo (first use) or paths match after normalization.
-func CheckMismatch(activeRepoPath, resolvedPath string) error {
-	if activeRepoPath == "" {
+// Returns nil if savedPath is empty (first use) or paths match after normalization.
+func CheckMismatch(savedPath, resolvedPath string) error {
+	if savedPath == "" {
 		return nil
 	}
 
-	if filepath.Clean(activeRepoPath) != filepath.Clean(resolvedPath) {
-		return &MismatchError{
-			Saved:     filepath.Clean(activeRepoPath),
-			Attempted: filepath.Clean(resolvedPath),
-		}
+	saved := filepath.Clean(savedPath)
+	attempted := filepath.Clean(resolvedPath)
+	if saved != attempted {
+		return &MismatchError{Saved: saved, Attempted: attempted}
 	}
 
 	return nil

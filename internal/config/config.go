@@ -1,7 +1,9 @@
-package main
+package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -31,12 +33,12 @@ func NewFileStore(dir string) *FileStore {
 }
 
 // Load reads the config from disk. Returns an empty Config if the file does not exist.
-func (fs *FileStore) Load() (*Config, error) {
+func (s *FileStore) Load() (*Config, error) {
 	cfg := &Config{Repos: make(map[string]string)}
-	path := filepath.Join(fs.dir, "config.toml")
+	path := filepath.Join(s.dir, "config.toml")
 
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return cfg, nil
 	}
 	if err != nil {
@@ -57,12 +59,12 @@ func (fs *FileStore) Load() (*Config, error) {
 }
 
 // Save writes the config to disk atomically (temp file + rename).
-func (fs *FileStore) Save(cfg *Config) error {
-	if err := os.MkdirAll(fs.dir, 0700); err != nil {
+func (s *FileStore) Save(cfg *Config) error {
+	if err := os.MkdirAll(s.dir, 0700); err != nil {
 		return fmt.Errorf("creating config dir: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(fs.dir, ".config-*.tmp")
+	tmp, err := os.CreateTemp(s.dir, ".config-*.tmp")
 	if err != nil {
 		return fmt.Errorf("creating temp file: %w", err)
 	}
@@ -83,7 +85,7 @@ func (fs *FileStore) Save(cfg *Config) error {
 		return fmt.Errorf("closing temp file: %w", err)
 	}
 
-	configPath := filepath.Join(fs.dir, "config.toml")
+	configPath := filepath.Join(s.dir, "config.toml")
 	if err := os.Rename(tmpPath, configPath); err != nil {
 		return fmt.Errorf("committing config: %w", err)
 	}
@@ -91,17 +93,12 @@ func (fs *FileStore) Save(cfg *Config) error {
 	return nil
 }
 
-// DefaultConfigDir returns ~/.myrestic, creating it if needed.
+// DefaultConfigDir returns ~/.myrestic. Directory creation is handled by FileStore.Save.
 func DefaultConfigDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("determining home directory: %w", err)
 	}
 
-	dir := filepath.Join(home, ".myrestic")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", fmt.Errorf("creating config directory: %w", err)
-	}
-
-	return dir, nil
+	return filepath.Join(home, ".myrestic"), nil
 }

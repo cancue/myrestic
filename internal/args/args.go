@@ -1,4 +1,4 @@
-package main
+package args
 
 import "strings"
 
@@ -9,9 +9,9 @@ type ParsedArgs struct {
 	ResticArgs []string // remaining args for restic (with -r removed)
 }
 
-// ParseArgs scans args (os.Args[1:]) and extracts the -r/--repo flag,
+// Parse scans args (os.Args[1:]) and extracts the -r/--repo flag,
 // the subcommand, and the remaining arguments for restic.
-func ParseArgs(args []string) ParsedArgs {
+func Parse(args []string) ParsedArgs {
 	var result ParsedArgs
 	var resticArgs []string
 	pastDoubleDash := false
@@ -38,12 +38,12 @@ func ParseArgs(args []string) ParsedArgs {
 		}
 
 		// Handle -r=<value> or --repo=<value>
-		if strings.HasPrefix(arg, "-r=") {
-			result.RepoFlag = arg[3:]
+		if v, ok := strings.CutPrefix(arg, "-r="); ok {
+			result.RepoFlag = v
 			continue
 		}
-		if strings.HasPrefix(arg, "--repo=") {
-			result.RepoFlag = arg[7:]
+		if v, ok := strings.CutPrefix(arg, "--repo="); ok {
+			result.RepoFlag = v
 			continue
 		}
 

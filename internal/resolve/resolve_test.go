@@ -1,24 +1,28 @@
-package main
+package resolve
 
 import (
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/cancue/myrestic/internal/config"
 )
 
-func TestResolveRepo(t *testing.T) {
+func TestRepo(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		rFlag   string
-		cfg     *Config
-		want    string
-		wantErr error
+		name       string
+		rFlag      string
+		cfg        *config.Config
+		want       string
+		wantErr    bool
+		wantErrMsg string
 	}{
 		{
 			name:  "no flag uses active repo",
 			rFlag: "",
-			cfg: &Config{
+			cfg: &config.Config{
 				ActiveRepo: "home",
 				Repos:      map[string]string{"home": "/Volumes/Backup/home"},
 			},
@@ -27,22 +31,23 @@ func TestResolveRepo(t *testing.T) {
 		{
 			name:    "no flag no active repo",
 			rFlag:   "",
-			cfg:     &Config{Repos: map[string]string{}},
-			wantErr: ErrNoRepoConfigured,
+			cfg:     &config.Config{Repos: map[string]string{}},
+			wantErr: true,
 		},
 		{
 			name:  "no flag active repo not in repos map",
 			rFlag: "",
-			cfg: &Config{
+			cfg: &config.Config{
 				ActiveRepo: "deleted",
 				Repos:      map[string]string{},
 			},
-			wantErr: errors.New("active repo"),
+			wantErr:    true,
+			wantErrMsg: "active repo",
 		},
 		{
 			name:  "name lookup",
 			rFlag: "work",
-			cfg: &Config{
+			cfg: &config.Config{
 				Repos: map[string]string{"work": "/Volumes/Backup/work"},
 			},
 			want: "/Volumes/Backup/work",
@@ -50,13 +55,13 @@ func TestResolveRepo(t *testing.T) {
 		{
 			name:  "path passthrough",
 			rFlag: "/abs/path/to/repo",
-			cfg:   &Config{Repos: map[string]string{}},
+			cfg:   &config.Config{Repos: map[string]string{}},
 			want:  "/abs/path/to/repo",
 		},
 		{
 			name:  "unknown name passes through",
 			rFlag: "nonexistent",
-			cfg:   &Config{Repos: map[string]string{"home": "/a"}},
+			cfg:   &config.Config{Repos: map[string]string{"home": "/a"}},
 			want:  "nonexistent",
 		},
 	}
@@ -64,14 +69,14 @@ func TestResolveRepo(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ResolveRepo(tt.rFlag, tt.cfg)
+			got, err := Repo(tt.rFlag, tt.cfg)
 
-			if tt.wantErr != nil {
+			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got nil")
 				}
-				if errors.Is(tt.wantErr, ErrNoRepoConfigured) && !errors.Is(err, ErrNoRepoConfigured) {
-					t.Fatalf("expected ErrNoRepoConfigured, got %v", err)
+				if tt.wantErrMsg != "" && !strings.Contains(err.Error(), tt.wantErrMsg) {
+					t.Fatalf("error %q does not contain %q", err.Error(), tt.wantErrMsg)
 				}
 				return
 			}

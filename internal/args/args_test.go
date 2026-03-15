@@ -1,11 +1,11 @@
-package main
+package args
 
 import (
 	"reflect"
 	"testing"
 )
 
-func TestParseArgs(t *testing.T) {
+func TestParse(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -91,7 +91,7 @@ func TestParseArgs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := ParseArgs(tt.args)
+			got := Parse(tt.args)
 
 			if got.RepoFlag != tt.wantRepo {
 				t.Errorf("RepoFlag = %q, want %q", got.RepoFlag, tt.wantRepo)
