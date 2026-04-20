@@ -11,9 +11,13 @@ import (
 )
 
 // Config holds all myrestic configuration.
+//
+// Repos maps a user-facing alias to an absolute repository path.
+// Mappings records which repo (by name) a given source path was last backed up to,
+// keyed by the absolute, cleaned source path.
 type Config struct {
-	ActiveRepo string            `toml:"active_repo"`
-	Repos      map[string]string `toml:"repos"`
+	Repos    map[string]string `toml:"repos"`
+	Mappings map[string]string `toml:"mappings"`
 }
 
 // Store defines the interface for loading and saving config.
@@ -34,7 +38,7 @@ func NewFileStore(dir string) *FileStore {
 
 // Load reads the config from disk. Returns an empty Config if the file does not exist.
 func (s *FileStore) Load() (*Config, error) {
-	cfg := &Config{Repos: make(map[string]string)}
+	cfg := newEmptyConfig()
 	path := filepath.Join(s.dir, "config.toml")
 
 	data, err := os.ReadFile(path)
@@ -53,6 +57,9 @@ func (s *FileStore) Load() (*Config, error) {
 
 	if cfg.Repos == nil {
 		cfg.Repos = make(map[string]string)
+	}
+	if cfg.Mappings == nil {
+		cfg.Mappings = make(map[string]string)
 	}
 
 	return cfg, nil
@@ -101,4 +108,11 @@ func DefaultConfigDir() (string, error) {
 	}
 
 	return filepath.Join(home, ".myrestic"), nil
+}
+
+func newEmptyConfig() *Config {
+	return &Config{
+		Repos:    make(map[string]string),
+		Mappings: make(map[string]string),
+	}
 }

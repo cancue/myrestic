@@ -15,11 +15,11 @@ func TestFileStore_LoadEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.ActiveRepo != "" {
-		t.Errorf("expected empty ActiveRepo, got %q", cfg.ActiveRepo)
-	}
 	if len(cfg.Repos) != 0 {
 		t.Errorf("expected empty Repos, got %v", cfg.Repos)
+	}
+	if len(cfg.Mappings) != 0 {
+		t.Errorf("expected empty Mappings, got %v", cfg.Mappings)
 	}
 }
 
@@ -29,10 +29,13 @@ func TestFileStore_RoundTrip(t *testing.T) {
 	store := NewFileStore(dir)
 
 	original := &Config{
-		ActiveRepo: "home",
 		Repos: map[string]string{
 			"home": "/Volumes/Backup/home",
 			"work": "/Volumes/Backup/work",
+		},
+		Mappings: map[string]string{
+			"/Users/alice/docs": "home",
+			"/Users/alice/code": "work",
 		},
 	}
 
@@ -45,15 +48,20 @@ func TestFileStore_RoundTrip(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	if loaded.ActiveRepo != original.ActiveRepo {
-		t.Errorf("ActiveRepo = %q, want %q", loaded.ActiveRepo, original.ActiveRepo)
-	}
 	if len(loaded.Repos) != len(original.Repos) {
 		t.Fatalf("Repos count = %d, want %d", len(loaded.Repos), len(original.Repos))
 	}
 	for k, v := range original.Repos {
 		if loaded.Repos[k] != v {
 			t.Errorf("Repos[%q] = %q, want %q", k, loaded.Repos[k], v)
+		}
+	}
+	if len(loaded.Mappings) != len(original.Mappings) {
+		t.Fatalf("Mappings count = %d, want %d", len(loaded.Mappings), len(original.Mappings))
+	}
+	for k, v := range original.Mappings {
+		if loaded.Mappings[k] != v {
+			t.Errorf("Mappings[%q] = %q, want %q", k, loaded.Mappings[k], v)
 		}
 	}
 }
@@ -84,7 +92,7 @@ func TestFileStore_AtomicWrite(t *testing.T) {
 	dir := t.TempDir()
 	store := NewFileStore(dir)
 
-	cfg := &Config{ActiveRepo: "test", Repos: map[string]string{"test": "/tmp/test"}}
+	cfg := &Config{Repos: map[string]string{"test": "/tmp/test"}}
 	if err := store.Save(cfg); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}

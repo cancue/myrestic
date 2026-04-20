@@ -1,6 +1,6 @@
 # myrestic
 
-A thin CLI wrapper around [restic](https://restic.net/) that remembers your `-r` flag.
+A thin CLI wrapper around [restic](https://restic.net/) that picks the right `-r` for you — by remembering which repository each source was backed up to.
 
 ## Install
 
@@ -11,50 +11,77 @@ go install github.com/cancue/myrestic/cmd/myrestic@latest
 ## Usage
 
 ```bash
-# Register a repository
+# Register a repository alias
 myrestic repo set --name home --path /Volumes/Backup/home-restic
 
-# Backup — myrestic injects -r automatically
+# First backup of a source: specify -r once; the source → repo mapping is saved
+myrestic -r home backup ~/Documents
+
+# Subsequent backups of the same source: -r is auto-resolved from the mapping
 myrestic backup ~/Documents
 
-# All restic commands work — -r is always filled in
-myrestic snapshots
-myrestic restore latest --target ~/restore
+# Any non-backup restic command requires -r <name>
+myrestic -r home snapshots
+myrestic -r home restore latest --target ~/restore
 
-# Use a named repo explicitly
-myrestic -r work snapshots
+# Change which repo a source is mapped to (explicit, intentional)
+myrestic repo remap --source ~/Documents --name archive
 
-# List configured repositories (* = active)
+# List repos and mappings
 myrestic repo list
+myrestic repo mappings
 ```
 
 ## How it works
 
-myrestic stores named repositories in `~/.myrestic/config.toml` and resolves the `-r` flag automatically:
+myrestic stores two things in `~/.myrestic/config.toml`:
 
-| You type | myrestic does |
+- **Repos** — named aliases pointing to absolute repository paths.
+- **Mappings** — for each source path you've backed up, the repo alias that backup went to.
+
+### `backup` resolution
+
+| Situation | Behavior |
 |---|---|
-| `myrestic snapshots` | Uses the last active repo |
-| `myrestic -r home snapshots` | Looks up `home` in config, injects the path |
-| `myrestic -r /abs/path snapshots` | Passes `/abs/path` through to restic |
+| Source already mapped, no `-r` | Uses the mapped repo automatically |
+| Source not mapped, `-r <name\|path>` given | Backs up and records the mapping |
+| Source not mapped, no `-r` | Errors out, tells you to pass `-r` |
+| Source mapped to repo A, `-r B` given | **Blocked.** Use `repo remap` to change intentionally |
+| Multiple sources with different mappings | **Blocked.** Backup one at a time or remap |
 
-On `backup`, myrestic saves the resolved repo so subsequent commands can omit `-r`.
+Source paths are normalized with `filepath.Abs` + `filepath.Clean`, so `./docs`, `/Users/me/docs`, and `/Users/me/docs/` all key the same mapping. Symlinks are **not** resolved — restic treats a symlink and its target as distinct content.
 
-### Mismatch guard
+### Non-`backup` commands
 
-If the resolved repo differs from the saved active repo, myrestic refuses to proceed and exits — preventing accidental operations on the wrong repository. Use `myrestic repo set` to switch intentionally.
+`-r <name>` is required. There is no implicit "current repo" — you always say which one you mean. Pass an alias or an absolute path.
+
+### `-r` with an unregistered absolute path
+
+If you run `myrestic -r /new/abs/path backup ~/foo`, myrestic auto-registers the path under an alias derived from its basename (collisions get `-2`, `-3`, …) and saves the mapping.
 
 ## Config
 
 `~/.myrestic/config.toml`:
 
 ```toml
-active_repo = "home"
-
 [repos]
 home = "/Volumes/Backup/home-restic"
 work = "/Volumes/Backup/work-restic"
+
+[mappings]
+"/Users/alice/Documents" = "home"
+"/Users/alice/Code"      = "work"
 ```
+
+## Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 11 | Mapping mismatch — run `repo remap` |
+| 12 | Unknown repo alias |
+| 13 | restic binary not found |
+| 14 | `-r` required for this command |
+| 15 | Source has no mapping; pass `-r` to register |
 
 ## License
 

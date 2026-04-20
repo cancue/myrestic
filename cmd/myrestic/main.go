@@ -3,8 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/cancue/myrestic/internal/args"
@@ -12,29 +12,44 @@ import (
 	"github.com/cancue/myrestic/internal/repo"
 	"github.com/cancue/myrestic/internal/resolve"
 	"github.com/cancue/myrestic/internal/restic"
+	"github.com/cancue/myrestic/internal/source"
 )
 
 const (
-	ExitNoRepo   = 10
-	ExitMismatch = 11
-	ExitNoRestic = 13
+	ExitMismatch     = 11
+	ExitUnknownRepo  = 12
+	ExitNoRestic     = 13
+	ExitFlagRequired = 14
+	ExitUnmappedSrc  = 15
 )
 
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		var me *resolve.MismatchError
-		if errors.As(err, &me) {
-			os.Exit(ExitMismatch)
-		}
-		if errors.Is(err, resolve.ErrNoRepoConfigured) {
-			os.Exit(ExitNoRepo)
-		}
-		if errors.Is(err, restic.ErrNotFound) {
-			os.Exit(ExitNoRestic)
-		}
-		os.Exit(1)
+		os.Exit(exitCodeFor(err))
 	}
+}
+
+func exitCodeFor(err error) int {
+	var mm *resolve.MismatchError
+	if errors.As(err, &mm) {
+		return ExitMismatch
+	}
+	var unk *resolve.UnknownRepoError
+	if errors.As(err, &unk) {
+		return ExitUnknownRepo
+	}
+	var unmapped *resolve.UnmappedSourceError
+	if errors.As(err, &unmapped) {
+		return ExitUnmappedSrc
+	}
+	if errors.Is(err, resolve.ErrRepoFlagRequired) {
+		return ExitFlagRequired
+	}
+	if errors.Is(err, restic.ErrNotFound) {
+		return ExitNoRestic
+	}
+	return 1
 }
 
 func newStore() (config.Store, error) {
@@ -51,16 +66,11 @@ func run() error {
 	switch parsed.Subcommand {
 	case "repo":
 		return handleRepo(parsed.ResticArgs)
-	case "help":
+	case "help", "":
 		printUsage()
 		return nil
-	case "":
-		if parsed.RepoFlag == "" {
-			printUsage()
-			return nil
-		}
 	case "version":
-		fmt.Println("myrestic v0.1.0")
+		fmt.Println("myrestic v0.2.0")
 		return nil
 	}
 
@@ -73,8 +83,7 @@ func handleRepo(rawArgs []string) error {
 		return err
 	}
 
-	subArgs := rawArgs[1:] // drop "repo" itself
-
+	subArgs := rawArgs[1:]
 	if len(subArgs) == 0 {
 		printRepoUsage()
 		return nil
@@ -82,13 +91,21 @@ func handleRepo(rawArgs []string) error {
 
 	switch subArgs[0] {
 	case "set":
-		name, path := parseRepoSetFlags(subArgs[1:])
-		if name == "" || path == "" {
+		flags := parseFlags(subArgs[1:], "name", "path")
+		if flags["name"] == "" || flags["path"] == "" {
 			return fmt.Errorf("usage: myrestic repo set --name <name> --path <path>")
 		}
-		return repo.Set(store, name, path, os.Stdout)
+		return repo.Set(store, flags["name"], flags["path"], os.Stdout)
 	case "list":
 		return repo.List(store, os.Stdout)
+	case "remap":
+		flags := parseFlags(subArgs[1:], "source", "name")
+		if flags["source"] == "" || flags["name"] == "" {
+			return fmt.Errorf("usage: myrestic repo remap --source <path> --name <name>")
+		}
+		return repo.Remap(store, flags["source"], flags["name"], os.Stdout)
+	case "mappings":
+		return repo.ListMappings(store, os.Stdout)
 	default:
 		printRepoUsage()
 		return nil
@@ -106,23 +123,14 @@ func handleResticProxy(parsed args.ParsedArgs) error {
 		return fmt.Errorf("loading config: %w", err)
 	}
 
-	resolvedPath, err := resolve.Repo(parsed.RepoFlag, cfg)
+	var repoPath string
+	if parsed.Subcommand == "backup" {
+		repoPath, err = resolveBackup(store, cfg, parsed)
+	} else {
+		_, repoPath, err = resolve.RepoRef(parsed.RepoFlag, cfg)
+	}
 	if err != nil {
 		return err
-	}
-
-	if cfg.ActiveRepo != "" {
-		if activePath, ok := cfg.Repos[cfg.ActiveRepo]; ok {
-			if err := resolve.CheckMismatch(activePath, resolvedPath); err != nil {
-				return err
-			}
-		}
-	}
-
-	if parsed.Subcommand == "backup" {
-		if err := autoSaveRepo(store, cfg, resolvedPath); err != nil {
-			return fmt.Errorf("saving repo config: %w", err)
-		}
 	}
 
 	resticBin, err := restic.FindBinary()
@@ -130,82 +138,77 @@ func handleResticProxy(parsed args.ParsedArgs) error {
 		return err
 	}
 
-	return restic.Exec(resticBin, resolvedPath, parsed.ResticArgs)
+	return restic.Exec(resticBin, repoPath, parsed.ResticArgs)
 }
 
-func autoSaveRepo(store config.Store, cfg *config.Config, resolvedPath string) error {
-	cleanPath := filepath.Clean(resolvedPath)
+func resolveBackup(store config.Store, cfg *config.Config, parsed args.ParsedArgs) (string, error) {
+	sources, err := source.Extract(parsed.ResticArgs)
+	if err != nil {
+		return "", fmt.Errorf("parsing backup sources: %w", err)
+	}
 
-	for name, path := range cfg.Repos {
-		if filepath.Clean(path) == cleanPath {
-			if cfg.ActiveRepo != name {
-				cfg.ActiveRepo = name
-				return store.Save(cfg)
-			}
-			return nil
+	res, err := resolve.BackupRepo(parsed.RepoFlag, sources, cfg)
+	if err != nil {
+		return "", err
+	}
+
+	if res.NewRepo {
+		cfg.Repos[res.RepoName] = res.RepoPath
+	}
+	maps.Copy(cfg.Mappings, res.NewMappings)
+
+	if res.NewRepo || len(res.NewMappings) > 0 {
+		if err := store.Save(cfg); err != nil {
+			return "", fmt.Errorf("saving config: %w", err)
 		}
 	}
 
-	name := generateRepoName(cleanPath, cfg)
-	cfg.Repos[name] = cleanPath
-	cfg.ActiveRepo = name
-	return store.Save(cfg)
+	return res.RepoPath, nil
 }
 
-func generateRepoName(path string, cfg *config.Config) string {
-	base := filepath.Base(path)
-	if base == "" || base == "." || base == "/" {
-		base = "repo"
-	}
-
-	candidate := base
-	counter := 1
-	for {
-		if _, exists := cfg.Repos[candidate]; !exists {
-			return candidate
-		}
-		counter++
-		candidate = fmt.Sprintf("%s-%d", base, counter)
-	}
-}
-
-func parseRepoSetFlags(flagArgs []string) (name, path string) {
+// parseFlags extracts `--<key> <value>` and `--<key>=<value>` forms for each requested key.
+// Missing keys are absent from the returned map.
+func parseFlags(flagArgs []string, keys ...string) map[string]string {
+	result := make(map[string]string)
 	for i := 0; i < len(flagArgs); i++ {
-		switch {
-		case flagArgs[i] == "--name" && i+1 < len(flagArgs):
-			name = flagArgs[i+1]
-			i++
-		case flagArgs[i] == "--path" && i+1 < len(flagArgs):
-			path = flagArgs[i+1]
-			i++
-		default:
-			if v, ok := strings.CutPrefix(flagArgs[i], "--name="); ok {
-				name = v
+		arg := flagArgs[i]
+		for _, key := range keys {
+			long := "--" + key
+			if arg == long && i+1 < len(flagArgs) {
+				result[key] = flagArgs[i+1]
+				i++
+				break
 			}
-			if v, ok := strings.CutPrefix(flagArgs[i], "--path="); ok {
-				path = v
+			if v, ok := strings.CutPrefix(arg, long+"="); ok {
+				result[key] = v
+				break
 			}
 		}
 	}
-	return
+	return result
 }
 
 func printUsage() {
 	fmt.Print(`myrestic - restic wrapper with automatic repository management
 
 Usage:
-  myrestic <restic-command> [flags]    Proxy to restic with saved -r
-  myrestic -r <name|path> <command>    Use named or explicit repo
-  myrestic repo set --name N --path P  Set/switch active repository
-  myrestic repo list                   List configured repositories
-  myrestic version                     Show myrestic version
-  myrestic help                        Show this help
+  myrestic backup <path> [flags]           Backup; repo auto-resolved from source mapping
+  myrestic -r <name|path> backup <path>    Backup to a specific repo (registers the mapping)
+  myrestic -r <name|path> <command> ...    Run any restic command (-r is required)
+  myrestic repo set --name N --path P      Register or update a repository alias
+  myrestic repo list                       List configured repositories
+  myrestic repo remap --source P --name N  Change the repo a source is mapped to
+  myrestic repo mappings                   List all source → repo mappings
+  myrestic version                         Show myrestic version
+  myrestic help                            Show this help
 `)
 }
 
 func printRepoUsage() {
 	fmt.Print(`Usage:
-  myrestic repo set --name <name> --path <path>  Set/switch active repository
-  myrestic repo list                              List configured repositories
+  myrestic repo set --name <name> --path <path>      Register or update a repository alias
+  myrestic repo list                                  List configured repositories
+  myrestic repo remap --source <path> --name <name>  Change the repo a source is mapped to
+  myrestic repo mappings                              List all source → repo mappings
 `)
 }
